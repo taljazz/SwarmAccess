@@ -25,6 +25,7 @@ import api
 import appModuleHandler
 import controlTypes
 import core
+import languageHandler
 import mouseHandler
 import ui
 import UIAHandler
@@ -87,7 +88,8 @@ LIST_GESTURES = {
     "kb:end": "maximum",
     "kb:home": "minimum",
 }
-# Space and Enter stay with a focused button (Reset, Help, Save...).
+# Space and Enter go to whatever was heard last: the setting, once an arrow key
+# has moved to one, or the button Tab has just reached (Reset, Help, Save...).
 ACTIVATE_GESTURES = {"kb:space": "activate", "kb:enter": "activate"}
 # How long a snapshot of the page stays good enough for naming focus.
 NAME_SNAPSHOT_AGE = 2.0
@@ -136,6 +138,11 @@ class AppModule(appModuleHandler.AppModule):
         self._name_snapshot = None
         self._name_snapshot_time = 0.0
         self._hinted = False
+        self._language_checked = False
+        # True once a list key has spoken a setting, until focus moves to another control.
+        self._on_list = False
+        self._last_focus = None
+        model.speech_reads_cjk = languageHandler.getLanguage()[:2] in ("zh", "ja", "ko")
 
     # -- naming -------------------------------------------------------------
 
@@ -157,15 +164,10 @@ class AppModule(appModuleHandler.AppModule):
 
     def _sidebar_name(self, snap, obj) -> str | None:
         """The left-hand tool buttons have no object names, only an order."""
-        tools = sorted(
-            (e for e in snap.elements
-             if e.class_name == "roccat_colorize_button_c" and not e.automation_id and e.rect),
-            key=lambda e: e.rect.top,
-        )
         location = obj.location
-        if location is None or len(tools) != len(model.SIDEBAR_TOOLS):
+        if location is None:
             return None
-        for element, name in zip(tools, model.SIDEBAR_TOOLS):
+        for name, element in model.sidebar_tools(snap).items():
             if (element.rect.left, element.rect.top) == (location.left, location.top):
                 return name
         return None
@@ -231,12 +233,13 @@ class AppModule(appModuleHandler.AppModule):
     def _list_ready(self, activating: bool = False) -> bool:
         """True when a key belongs to the settings list rather than to Swarm II.
 
-        ``activating`` is for Space and Enter, which a focused button keeps.
+        ``activating`` is for Space and Enter, which a focused button keeps
+        until an arrow key has moved to a setting.
         """
         focus = api.getFocusObject()
         if focus is None or focus.appModule is not self or focus.role in PASS_THROUGH_ROLES:
             return False
-        if activating and focus.role in BUTTON_ROLES:
+        if activating and focus.role in BUTTON_ROLES and not self._on_list:
             return False
         if self._ensure_page(focus.windowHandle) is None:
             return False
@@ -257,7 +260,7 @@ class AppModule(appModuleHandler.AppModule):
             and focus.role not in PASS_THROUGH_ROLES
             and self._main_window(focus.windowHandle) is not None
         )
-        activating = in_list and focus.role not in BUTTON_ROLES
+        activating = in_list and (self._on_list or focus.role not in BUTTON_ROLES)
         for table, wanted in ((LIST_GESTURES, in_list), (ACTIVATE_GESTURES, activating)):
             for gesture, name in table.items():
                 if wanted:
@@ -273,14 +276,23 @@ class AppModule(appModuleHandler.AppModule):
         # page opened), so start each visit from a fresh look at the window.
         if self._page is not None:
             self._refresh()
+        self._language_checked = False
+        self._on_list = False
         self._update_bindings(api.getFocusObject())
 
     def event_gainFocus(self, obj, nextHandler):
         nextHandler()
+        # Our own clicks can make Swarm II report the same control again; only
+        # a move to a different one takes Space and Enter off the list.
+        # Compared as controls: the sidebar buttons have no AutomationId to tell them apart.
+        if self._last_focus is None or obj != self._last_focus:
+            self._last_focus = obj
+            self._on_list = False
         self._update_bindings(obj)
         if not self._hinted and self._main_window(obj.windowHandle):
             self._hinted = True
-            ui.message(_("SwarmAccess: arrow keys move through the settings"))
+            self._say(_("SwarmAccess: arrow keys move through the settings"))
+        self._check_language(obj)
         # Tabbing to a combo box that is in the list moves the list there too.
         if self._page and isinstance(obj, UIA) and obj.UIAAutomationId:
             for i, s in enumerate(self._page.settings):
@@ -288,7 +300,20 @@ class AppModule(appModuleHandler.AppModule):
                     self._position = i
                     break
 
+    def _check_language(self, obj) -> None:
+        """Once a visit, say so if Swarm II's text is in a script the user's speech cannot read."""
+        if self._language_checked or self._ensure_page(obj.windowHandle) is None:
+            return
+        self._language_checked = True
+        if self._page.unspeakable:
+            self._say(_("Swarm II is not showing English. Press NVDA+Shift+F5 to switch it to English."))
+
     # -- speaking -----------------------------------------------------------
+
+    def _say(self, text: str) -> None:
+        """Speak, and leave the same words in NVDA's log so a problem can be traced afterwards."""
+        log.info(f"SwarmAccess: {text}")
+        ui.message(text)
 
     @property
     def _setting(self) -> model.Setting:
@@ -304,7 +329,7 @@ class AppModule(appModuleHandler.AppModule):
             parts.append(setting.label)
             parts.append(ROLE_FOR_KIND[setting.kind].displayString)
             if reading.value:
-                parts.append(str(reading.value))
+                parts.append(reading.describe(setting))
             parts.append(_("press Enter to open its settings"))
         else:
             parts.append(setting.label)
@@ -323,12 +348,12 @@ class AppModule(appModuleHandler.AppModule):
             self._position = 0
             self._refresh()
             if not self._page.settings:
-                ui.message(_("No settings on this page"))
+                self._say(_("No settings on this page"))
                 return
             setting = self._setting
             reading = self._page.read(setting)
             previous_section = None
-        ui.message(self._describe(setting, reading, setting.section != previous_section))
+        self._say(self._describe(setting, reading, setting.section != previous_section))
 
     def _move_to(self, index: int) -> None:
         settings = self._page.settings
@@ -337,13 +362,21 @@ class AppModule(appModuleHandler.AppModule):
         self._position = index
         self._announce_current(previous_section)
 
+    def _take_keys(self) -> None:
+        """A list key was used: Space and Enter now act on the setting, not on a focused button."""
+        if not self._on_list:
+            self._on_list = True
+            self._update_bindings(api.getFocusObject())
+
     def _report_change(self, setting, before, after) -> None:
+        log.info(f"SwarmAccess: changed {setting.label}: "
+                 f"{before.describe(setting)} -> {after.describe(setting)}")
         if after.hidden:
-            ui.message(_("{label} is not visible. Bring Swarm II to the front and try again.").format(label=setting.label))
+            self._say(_("{label} is not visible. Bring Swarm II to the front and try again.").format(label=setting.label))
         elif before.value == after.value and not (before.value is None and after.value is None):
-            ui.message(_("{label} did not change, still {value}").format(label=setting.label, value=after.describe(setting)))
+            self._say(_("{label} did not change, still {value}").format(label=setting.label, value=after.describe(setting)))
         else:
-            ui.message(after.describe(setting))
+            self._say(after.describe(setting))
 
     def _after_page_change(self) -> None:
         self._position = 0
@@ -351,13 +384,14 @@ class AppModule(appModuleHandler.AppModule):
         if self._page.settings:
             self._announce_current(None)
         else:
-            ui.message(_("No settings on this page"))
+            self._say(_("No settings on this page"))
 
     # -- scripts --------------------------------------------------------------
 
     def _pass_through(self, gesture, activating: bool = False) -> bool:
         """Send the key to Swarm II itself when the list is not in charge."""
         if self._list_ready(activating):
+            self._take_keys()
             return False
         gesture.send()
         return True
@@ -390,7 +424,7 @@ class AppModule(appModuleHandler.AppModule):
         if later:
             self._move_to(later[0])
         else:
-            ui.message(_("No more sections"))
+            self._say(_("No more sections"))
 
     @script(description=_("Previous section of Swarm II settings"), category=CATEGORY)
     def script_previous_section(self, gesture):
@@ -402,7 +436,7 @@ class AppModule(appModuleHandler.AppModule):
         if earlier:
             self._move_to(earlier[-1])
         else:
-            ui.message(_("No previous section"))
+            self._say(_("No previous section"))
 
     @script(description=_("Toggle the current switch, or open the current combo box"),
             category=CATEGORY)
@@ -415,7 +449,7 @@ class AppModule(appModuleHandler.AppModule):
             self._report_change(setting, before, after)
         elif setting.kind == model.DEVICE:
             if not self._click(lambda: self._page.open_device(setting)):
-                ui.message(_("{label} is not visible. Bring Swarm II to the front and try again.").format(label=setting.label))
+                self._say(_("{label} is not visible. Bring Swarm II to the front and try again.").format(label=setting.label))
                 return
             # Give Swarm II a moment to build the settings page, then list it.
             core.callLater(1500, self._after_page_change)
@@ -423,7 +457,7 @@ class AppModule(appModuleHandler.AppModule):
             # Swarm II's own list takes it from here: focus lands on the chosen
             # option, the list keys detach, and Up, Down and Enter are Qt's.
             if not self._page.open_list(setting):
-                ui.message(_("Could not open {label}").format(label=setting.label))
+                self._say(_("Could not open {label}").format(label=setting.label))
         else:
             self._announce_current(setting.section)
 
@@ -442,7 +476,7 @@ class AppModule(appModuleHandler.AppModule):
                 self._report_change(setting, current, current)
                 return
             if current.value is None or not current.enabled:
-                ui.message(_("{label} is unavailable").format(label=setting.label))
+                self._say(_("{label} is unavailable").format(label=setting.label))
                 return
             if to_end:
                 target = setting.maximum if direction > 0 else setting.minimum
@@ -450,21 +484,25 @@ class AppModule(appModuleHandler.AppModule):
                 step = setting.fine_step if fine else setting.step
                 target = current.value + direction * step
             if setting.clamp(target) == current.value:
-                ui.message(current.describe(setting))
+                self._say(current.describe(setting))
                 return
             before, after = self._click(lambda: self._page.set_slider(setting, target))
             self._report_change(setting, before, after)
+        elif setting.element.object_name == model.LANGUAGE_COMBO:
+            # One stray Right arrow here puts all of Swarm II into Chinese.
+            self._say(_("{description}. Press Enter to choose a language").format(
+                description=self._describe(setting, self._page.read(setting))))
         elif setting.kind == model.COMBO and not to_end:
             before, after, names = self._click(lambda: self._page.choose_option(setting, direction))
             if after.hidden:
                 self._report_change(setting, before, after)
             elif after.value != before.value:
-                ui.message(str(after.value))
+                self._say(after.describe(setting))
             elif names:
                 edge = _("last option") if direction > 0 else _("first option")
-                ui.message(f"{after.value}, {edge}")
+                self._say(f"{after.describe(setting)}, {edge}")
             else:
-                ui.message(_("{label} did not change, still {value}").format(label=setting.label, value=after.value))
+                self._say(_("{label} did not change, still {value}").format(label=setting.label, value=after.describe(setting)))
         else:
             self._announce_current(setting.section)
 
@@ -508,4 +546,42 @@ class AppModule(appModuleHandler.AppModule):
             return
         self._refresh()
         count = len(self._page.settings)
-        ui.message(_("{count} settings").format(count=count) if count else _("No settings on this page"))
+        self._say(_("{count} settings").format(count=count) if count else _("No settings on this page"))
+
+    @script(description=_("Switch Swarm II's own language to English, if it has changed to another one"),
+            category=CATEGORY, gesture="kb:NVDA+shift+f5")
+    def script_switch_to_english(self, gesture):
+        focus = api.getFocusObject()
+        if self._ensure_page(focus.windowHandle) is None:
+            gesture.send()
+            return
+        self._refresh()
+        if not self._page.unspeakable:
+            self._say(_("Swarm II is not showing Chinese, Japanese or Korean, so nothing needs changing"))
+            return
+        self._say(_("Switching Swarm II to English"))
+        if self._page.language_setting is not None:
+            self._choose_english()
+        elif self._click(self._page.open_app_settings):
+            # In steps, so NVDA keeps running while Swarm II opens each screen.
+            core.callLater(1500, self._choose_english)
+        else:
+            self._say(_("Swarm II's Settings button is not visible. Bring Swarm II to the front and try again."))
+
+    def _choose_english(self) -> None:
+        self._refresh()
+        try:
+            chosen = self._click(self._page.choose_english)
+        except Exception:
+            log.exception("SwarmAccess: could not switch the language")
+            chosen = False
+        if not chosen:
+            self._say(_("Could not switch Swarm II to English. The language is in Swarm II's Settings."))
+            return
+        core.callLater(800, self._leave_language_screen)
+
+    def _leave_language_screen(self) -> None:
+        self._refresh()
+        self._say(_("Swarm II is now in English"))
+        if self._click(self._page.close_app_settings):
+            core.callLater(1500, self._after_page_change)

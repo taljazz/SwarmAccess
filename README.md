@@ -8,6 +8,9 @@ Out of the box NVDA can reach almost nothing in it: the combo boxes and
 buttons have no names, and the switches and sliders that hold most of the
 settings cannot be reached from the keyboard at all. SwarmAccess fixes both.
 
+This is an independent project. It is not made, endorsed or supported by
+Turtle Beach.
+
 ## What it does
 
 **Names.** Tab moves through Swarm II's combo boxes and buttons as before, but
@@ -36,6 +39,7 @@ When Swarm II changes screen, the list follows on your next key press.
 | Shift+Right / Shift+Left | Slider up / down by its smallest step: 1, or 0.1 dB on the equalizer |
 | End / Home | Slider to its maximum / minimum |
 | NVDA+F5 | Read the page again after it changes |
+| NVDA+Shift+F5 | Switch Swarm II itself back to English, if it has come up in Chinese, Japanese or Korean |
 
 Each setting is announced as its name, its type and its value, for example
 "Noise gate level, slider, 15" or "Waves 3D, switch, on". The section is said
@@ -43,7 +47,9 @@ when you move into a new one. Read-only facts are in the list too: battery
 level, driver status, connection and transmitter status.
 
 The arrow keys go back to Swarm II whenever a combo box's list, a menu or a
-text field is open, and Space and Enter still press a focused button.
+text field is open. Space and Enter act on whatever you heard last: the
+setting, once an arrow key has moved to one, or a button such as "Reset
+Audio" when Tab has just reached it.
 
 ## Limits — please read
 
@@ -67,12 +73,10 @@ on for its switches and sliders. That has consequences:
   Swarm II as of October 2026 with an Atlas Air. A redesign will need new
   measurements; the tools for that are in `tools/`.
 * **Values are measured, not reported.** A slider's value is worked out
-  from where its thumb is drawn. The readings have matched exactly wherever
-  there was something to check against: Audio master volume read 70 when
-  Windows reported 70.0%; the equalizer matched Swarm II's own "+3.1 dB",
-  "-0.1 dB" and "+0.0 dB" labels; sliders at their ends read 100 and 15 of
-  15. Swarm II shows no number for its horizontal sliders, so values in the
-  middle of those have no second source.
+  from where its thumb is drawn. Swarm II writes each change to its own device
+  log, and that is what the readings were checked against (December 2026, at
+  150% display scaling): two horizontal sliders and an equalizer band, at 23
+  positions from end to end, all agree.
 * **Changes take up to a second.** Swarm II places a dragged thumb to within
   about one step, so after every drag the add-on reads the slider back and,
   if it missed, drags again with the aim corrected, up to five times. What
@@ -88,15 +92,24 @@ on for its switches and sliders. That has consequences:
 
 Macro Manager and Device Manager are not covered yet.
 
-**If Swarm II suddenly reads as silence or gibberish,** check its language:
-after one restart it switched itself to Traditional Chinese. The add-on reads
-whatever Swarm II shows, so Settings > Language > Select language, which the
-list reaches, puts it right.
+**If Swarm II is in Chinese:** it has been found that way more than once, and
+an English voice then says nothing for its labels. So that a stray arrow key
+cannot do it, Left and Right do not change "Select language"; press Enter to
+open its list instead.
+SwarmAccess notices, tells you when you arrive in Swarm II, and uses its own
+English names for the settings meanwhile. NVDA+Shift+F5 puts Swarm II back
+into English; a combo box's value stays "shown in another language" until
+then. If your NVDA is itself in Chinese, Japanese or Korean, Swarm II's own
+words are left alone.
+
+**If something reads wrong,** NVDA's log has a line starting "SwarmAccess:" for
+everything the add-on said and every change it made. Please include them when
+you report a problem.
 
 ## Installing
 
 Download `swarmAccess-<version>.nvda-addon`, press Enter on it, and let NVDA
-install it and restart. Requires NVDA 2024.1 or later; tested on 2026.1.1.
+install it and restart. Requires NVDA 2024.1 or later; tested on 2026.3.3.
 
 ## How it works
 

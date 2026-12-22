@@ -26,6 +26,7 @@ from typing import Iterable, Optional, Sequence
 SWITCH_CLASS = "roccat_switch_box_c"
 SLIDER_CLASSES = ("roccat_slider_c", "eq_slider_c")
 COMBO_CLASS = "roccat_combobox_c"
+LANGUAGE_COMBO = "cb_language"
 LABEL_CLASSES = ("QLabel", "elide_label_c")
 
 SWITCH = "switch"
@@ -63,6 +64,56 @@ GENERIC_LABELS = {"levels", "level"}
 ACRONYMS = {"LED", "EQ", "PC", "USB", "3D", "II"}
 # Names that keep their capital letter: "AUTOSTART SWARM II" -> "Autostart Swarm II".
 PROPER_NOUNS = {"SWARM": "Swarm", "WAVES": "Waves", "TURTLE": "Turtle", "BEACH": "Beach"}
+
+# Swarm II has twice been found in Traditional Chinese without anyone meaning
+# it (2026-10-14, after a restart, and 2026-12-22).  An English voice says
+# nothing at all for that text, so every setting was heard as just "slider,
+# 50".  How it got there is not known; Traditional Chinese is one step from
+# English in the language list, so Left and Right no longer change that combo
+# box (see AppModule._adjust).  Labels in a script
+# the user's speech does not read are replaced by these names, keyed by the
+# panel and object name of the label, which never change with the language.
+OWN_NAMES = {
+    ("audio_func_fm_c", "lb_func_name"): "Audio",
+    ("audio_func_fm_c", "label_title_volume"): "Audio master volume",
+    ("audio_func_fm_c", "label_title_shh"): "Superhuman hearing",
+    ("audio_func_fm_c", "label_title_chatmix"): "Game chat mix",
+    ("audio_func_fm_c", "label_title_boost"): "Chat boost",
+    ("audio_func_fm_c", "label_title_waves3d"): "Waves 3D",
+    ("audio_func_fm_c", "label_title_high_bandwidth"): "High bandwidth audio",
+    ("mic_func_fm_c", "lb_func_name"): "Microphone",
+    ("mic_func_fm_c", "label_title_mute"): "Mute microphone",
+    ("mic_func_fm_c", "label_title_sensitivity"): "Sensitivity",
+    ("mic_func_fm_c", "label_title_monitor"): "Monitoring",
+    ("mic_func_fm_c", "label_title_noise"): "Noise gate",
+    ("mic_func_fm_c", "label_title_high_bandwidth"): "High-bandwidth microphone",
+    ("eq_fm_c", "label_show_grid_text"): "Show grid",
+    ("wireless_headset_device_status_func_fm_c", "lb_func_name"): "Device status",
+    ("wireless_headset_device_status_func_fm_c", "lb_battery_status"): "Battery status",
+    ("wireless_headset_device_status_func_fm_c", "lb_drivers"): "Drivers",
+    ("wireless_headset_device_status_func_fm_c", "lb_connection"): "Connection",
+    ("wireless_headset_device_status_func_fm_c", "lb_pop_up"): "Pop-up battery notifications",
+    ("wireless_headset_device_status_func_fm_c", "lb_battery_tray_icon"): "Battery status as tray icon",
+    ("power_options_func_fm_c", "lb_func_name"): "Power options",
+    ("power_options_func_fm_c", "lb_auto_shutoff"): "Auto shut-off",
+    ("voice_tone_prompt_func_fm_c", "lb_func_name"): "Voice and tone prompts",
+    ("voice_tone_prompt_func_fm_c", "label_title_levels"): "Levels",
+    ("transmitter_func_fm_c", "lb_func_name"): "Transmitter",
+    ("transmitter_func_fm_c", "label_title_chatmix"): "LED brightness",
+    ("", "lb_updates"): "Updates",
+    ("", "lb_auto_download"): "Download updates automatically",
+    ("", "lb_auto_search"): "Search for updates automatically",
+    ("", "lb_language"): "Language",
+    ("", "lb_select_language"): "Select language",
+    ("", "lb_app_settings"): "App settings",
+    ("", "lb_autostart_swarm"): "Autostart Swarm II",
+    ("", "lb_notify"): "Notifications and tooltips",
+    ("", "lb_show_notify"): "Show update notification",
+}
+# Set by the app module from NVDA's own language.  The only scripts Swarm II
+# offers besides Latin are Chinese, Japanese and Korean.
+speech_reads_cjk = False
+_CJK = re.compile("[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
 
 _VALUE_LIKE = re.compile(r"^[-+]?\d+(\.\d+)?\s*(%|dB|Hz|kHz)?$", re.IGNORECASE)
 
@@ -223,6 +274,26 @@ def tidy_label(text: str) -> str:
     return " ".join(tidied).replace("&", "and")
 
 
+def is_unspeakable(text: str) -> bool:
+    """True for Chinese, Japanese or Korean text when the user's speech is not in one of those."""
+    return not speech_reads_cjk and bool(_CJK.search(text or ""))
+
+
+def label_text(label: "Element") -> str:
+    """What to call the thing a label names: Swarm II's own words, or ours when those cannot be spoken."""
+    if is_unspeakable(label.name):
+        panel = section_frame(label.automation_id).rsplit(".", 1)[-1]
+        own = OWN_NAMES.get((panel, label.object_name))
+        if own:
+            return own
+    return tidy_label(label.name)
+
+
+def value_text(text: str) -> str:
+    """A combo box's or status line's value, or a plain statement that it cannot be spoken."""
+    return "shown in another language" if is_unspeakable(text) else text
+
+
 def is_value_like(text: str) -> bool:
     """True for labels that show a number or an end marker rather than a name."""
     text = text.strip()
@@ -299,7 +370,7 @@ class Snapshot:
     def heading_for(self, element: Element) -> str:
         """The nearest group heading above a control in the tree, tidied."""
         label = self.heading_label(element)
-        return tidy_label(label.name) if label is not None else ""
+        return label_text(label) if label is not None else ""
 
     @classmethod
     def from_dicts(cls, rows: Sequence[dict]) -> "Snapshot":
@@ -318,7 +389,7 @@ class Snapshot:
             return "Equalizer"
         for e in self.labels:
             if e.object_name == "lb_func_name" and e.automation_id.startswith(frame + "."):
-                return tidy_label(e.name)
+                return label_text(e)
         return ""
 
 
@@ -425,7 +496,7 @@ def build_settings(snap: Snapshot) -> list[Setting]:
             settings.append(Setting(
                 key=key_for(element),
                 kind=SWITCH if cls == SWITCH_CLASS else COMBO,
-                label=tidy_label(label.name) if label else _fallback_label(element),
+                label=label_text(label) if label else _fallback_label(element),
                 section=section,
                 element=element,
             ))
@@ -440,7 +511,7 @@ def build_settings(snap: Snapshot) -> list[Setting]:
                 ))
                 continue
             label = _label_above(snap, element)
-            text = tidy_label(label.name) if label else _fallback_label(element)
+            text = label_text(label) if label else _fallback_label(element)
             if text.lower() in GENERIC_LABELS and section:
                 text = f"{section} level"
             minimum, maximum, ends = _slider_range(snap, element)
@@ -464,7 +535,7 @@ def build_settings(snap: Snapshot) -> list[Setting]:
             value = snap.find(status_titles[element.object_name], within=element.parent_path)
             if value is None or not value.name.strip():
                 continue
-            text = STATUS_LABELS.get(element.object_name) or tidy_label(element.name)
+            text = STATUS_LABELS.get(element.object_name) or label_text(element)
             settings.append(Setting(
                 key=key_for(element), kind=STATUS, label=text, section=section,
                 element=element, status_value=value.name.strip(), value_element=value,
@@ -535,7 +606,7 @@ def name_for_focusable(snap: Snapshot, element: Element) -> Optional[str]:
         label = _same_row_label(snap, element)
         if label is None:
             return None
-        text = tidy_label(label.name)
+        text = label_text(label)
         partner_switch = any(
             e.class_name == SWITCH_CLASS and e.parent_path == element.parent_path for e in snap.elements
         )
@@ -549,7 +620,7 @@ def name_for_focusable(snap: Snapshot, element: Element) -> Optional[str]:
         value = snap.find("label_content_high_band", within=element.parent_path)
         if title is None:
             return None
-        text = tidy_label(title.name)
+        text = label_text(title)
         if value is not None and value.name.strip():
             text += f", {value.name.strip()}"
         return text + ", Windows sound settings"
@@ -567,3 +638,13 @@ def name_for_focusable(snap: Snapshot, element: Element) -> Optional[str]:
 # Swarm II's left-hand tool buttons have no object names, only their order.
 # Their tooltips, read on 2026-10-14, top to bottom:
 SIDEBAR_TOOLS = ("Macro Manager", "Settings", "Device Manager", "Help")
+
+
+def sidebar_tools(snap: Snapshot) -> dict[str, Element]:
+    """The left-hand tool buttons by name, or nothing if there are not as many as expected."""
+    buttons = sorted(
+        (e for e in snap.elements
+         if e.class_name == "roccat_colorize_button_c" and not e.automation_id and e.rect),
+        key=lambda e: e.rect.top,
+    )
+    return dict(zip(SIDEBAR_TOOLS, buttons)) if len(buttons) == len(SIDEBAR_TOOLS) else {}

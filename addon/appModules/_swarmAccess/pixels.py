@@ -13,9 +13,9 @@ at it, the way a sighted user does:
   (rows, for the vertical equalizer bands) holding the most such pixels.
 
 The thumb's centre never reaches the very ends of the rectangle; how far
-short it stops was measured on the live app (see ``HORIZONTAL_INSETS`` and
-``EQUALIZER_INSETS``).  The distances are kept as a share of the slider's
-thickness, so they scale with Windows' display scaling just as the widgets do.
+short it stops was measured on the live app (see ``THUMB_INSETS``).  The
+distances are kept as a share of the slider's thickness, so they scale with
+Windows' display scaling just as the widgets do.
 
 Everything here works on a ``PixelSource``, so the tests can feed in recorded
 pixels and NVDA can feed in a fresh screen capture.
@@ -28,16 +28,16 @@ from typing import Optional, Sequence, Tuple
 Pixel = Tuple[int, int, int]
 
 # How far the thumb's centre stays from each end of a slider's rectangle, as a
-# share of the slider's thickness (37 pixels at 150% scaling).
+# share of the slider's thickness (37 pixels at 150% scaling): 19.5 pixels from
+# the left or top, 16.5 from the right or bottom, for every slider.
 #
-# Horizontal sliders: 16 pixels at each end, where the drawn track begins and
-# ends; checked at 50 (Game chat mix), 100 (Monitoring, LED brightness) and
-# 15 of 15 (voice prompt level).  Equalizer bands, measured against Swarm II's own "+3.1 dB" label and
-# the 0 dB line on 2026-10-14: the thumb is 17.4 pixels from the top at +9 dB
-# and 14.4 from the bottom at -9 dB, which puts 0 dB 1.5 pixels below the
-# middle.  (start, end) means (left, right) or (top, bottom).
-HORIZONTAL_INSETS = (16 / 37, 16 / 37)
-EQUALIZER_INSETS = (17.4 / 37, 14.4 / 37)
+# Measured on 2026-12-22 by dragging LED brightness (364 pixels long), Noise
+# gate level (651) and the equalizer's 1 kHz band (537) to 23 places and
+# comparing each with the value Swarm II wrote in its own device log; all 23
+# agree, to 0.1 dB on the equalizer.  Earlier figures (16 and 16, and 17.4 and
+# 14.4 for the equalizer) were checked only near the middle and at one end, so
+# a slider at 0 was read as 1, and a band at +9 dB as +8.9.
+THUMB_INSETS = (19.5 / 37, 16.5 / 37)
 
 # A switch counts as on when at least this share of its middle row is purple.
 SWITCH_ON_SHARE = 0.25
@@ -154,8 +154,7 @@ def thumb_center(src: PixelSource, vertical: bool = False) -> tuple[Optional[flo
 
 def insets_for(setting, thickness: int) -> tuple[float, float]:
     """The thumb's travel limits for ``setting``, in pixels, at this thickness."""
-    shares = EQUALIZER_INSETS if setting.vertical else HORIZONTAL_INSETS
-    return shares[0] * thickness, shares[1] * thickness
+    return THUMB_INSETS[0] * thickness, THUMB_INSETS[1] * thickness
 
 
 def value_from_position(position: float, length: int, minimum: float, maximum: float,

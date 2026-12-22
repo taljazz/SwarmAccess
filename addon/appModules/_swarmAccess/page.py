@@ -26,6 +26,7 @@ from .model import Rect, Setting
 SCROLL_SETTLE = 0.12
 CHANGE_TIMEOUT = 0.8
 CHANGE_POLL = 0.05
+UNSEEN_TIMEOUT = 1.5  # how long a slider's thumb may stay out of sight after a drag
 SLIDER_ATTEMPTS = 5
 SMALL_DRAG = 10  # pixels
 POPUP_SETTLE = 0.35
@@ -60,7 +61,7 @@ class Reading:
         elif setting.kind == model.SLIDER:
             text = setting.format_value(self.value)
         else:
-            text = str(self.value) if self.value else "blank"
+            text = model.value_text(str(self.value)) if self.value else "blank"
         return text if self.enabled else text + ", unavailable"
 
 
@@ -78,6 +79,8 @@ class SwarmPage:
         self._scrollers: dict[str, Scroller] = {}
         self._page_parts: list = []      # live elements whose children say which page shows
         self._signature: tuple = ()
+        self._snap: Optional[model.Snapshot] = None
+        self.unspeakable = False         # Swarm II's text is in a script the user's speech cannot read
 
     # -- snapshot -----------------------------------------------------------
 
@@ -86,7 +89,9 @@ class SwarmPage:
         root = self.client.ElementFromHandle(self.hwnd)
         snap, live = uia.take_snapshot(self.client, root)
         self._live = live
+        self._snap = snap
         self.settings = model.build_settings(snap)
+        self.unspeakable = any(model.is_unspeakable(label.name) for label in snap.labels)
         # Which page is showing comes down to the children of two containers:
         # the overlay (an app Settings panel is added over the device page)
         # and the module stack (home screen or device page).
@@ -129,6 +134,11 @@ class SwarmPage:
     def rect(self, setting: Setting) -> Optional[Rect]:
         return uia.current_rect(self.live(setting.element))
 
+    def _showing(self, rect: Rect) -> bool:
+        """True when nothing covers ``rect``, once any value bubble there has gone."""
+        screen.wait_for_bubble(self.hwnd, rect)
+        return screen.is_showing(self.hwnd, rect)
+
     # -- scrolling ----------------------------------------------------------
 
     def bring_into_view(self, setting: Setting) -> Optional[Rect]:
@@ -141,7 +151,7 @@ class SwarmPage:
         if viewport is not None and not viewport.contains(rect) and self._scroll_to(scroller, rect, viewport):
             time.sleep(SCROLL_SETTLE)
             rect = self.rect(setting)
-        if rect is None or not screen.is_showing(self.hwnd, rect):
+        if rect is None or not self._showing(rect):
             return None
         return rect
 
@@ -178,7 +188,7 @@ class SwarmPage:
         if setting.kind == model.COMBO:
             return Reading(uia.current_value(self.live(setting.element)))
         rect = self.bring_into_view(setting) if scroll else self.rect(setting)
-        if rect is None or not screen.is_showing(self.hwnd, rect):
+        if rect is None or not self._showing(rect):
             return Reading(hidden=True)
         return self._read_pixels(setting, rect)
 
@@ -274,25 +284,45 @@ class SwarmPage:
 
     @staticmethod
     def _drag_along(setting: Setting, rect: Rect, start: float, end: float) -> None:
-        """Drag along the slider's axis between two positions measured from its start."""
+        """Drag along the slider's axis between two positions measured from its start.
+
+        The pointer then walks 60 pixels along the slider and off its side,
+        which is what makes Swarm II take its value bubble down.
+        """
+        length, thickness = (rect.height, rect.width) if setting.vertical else (rect.width, rect.height)
+        along = 60 if end < length / 2 else -60
+        path = [(along, 0), (along + 4, 0), (along + 4, thickness * 0.7), (along + 4, thickness * 1.4)]
         if setting.vertical:
             x = int(rect.center_x)
-            screen.drag(x, int(round(rect.top + start)), x, int(round(rect.top + end)))
+            screen.drag(x, int(round(rect.top + start)), x, int(round(rect.top + end)),
+                        leave=[(aside, forward) for forward, aside in path])
         else:
             y = int(rect.center_y)
-            screen.drag(int(round(rect.left + start)), y, int(round(rect.left + end)), y)
+            screen.drag(int(round(rect.left + start)), y, int(round(rect.left + end)), y,
+                        leave=path)
 
     def _settled_reading(self, setting: Setting) -> Reading:
-        """Read a control once it has stopped moving after a drag."""
+        """Read a control once it has stopped moving after a drag.
+
+        Two equal readings mean it has settled, but only if they are values.
+        Just after an equalizer band is first moved its thumb can be out of
+        sight for a moment (seen twice on 2026-12-22, cause not known); two
+        blanks in a row were then spoken as "unknown, unavailable" although
+        Swarm II had made the change.
+        """
         time.sleep(SCROLL_SETTLE)
         previous = None
-        deadline = time.monotonic() + CHANGE_TIMEOUT
+        started = time.monotonic()
         while True:
             rect = self.rect(setting)
-            if rect is None or not screen.is_showing(self.hwnd, rect):
+            if rect is None or not self._showing(rect):
                 return Reading(hidden=True)
             reading = self._read_pixels(setting, rect)
-            if (previous is not None and reading.value == previous.value) or time.monotonic() > deadline:
+            elapsed = time.monotonic() - started
+            if reading.value is None:
+                if elapsed > UNSEEN_TIMEOUT:
+                    return reading
+            elif (previous is not None and reading.value == previous.value) or elapsed > CHANGE_TIMEOUT:
                 return reading
             previous = reading
             time.sleep(CHANGE_POLL)
@@ -304,7 +334,7 @@ class SwarmPage:
         while time.monotonic() < deadline:
             time.sleep(CHANGE_POLL)
             rect = self.rect(setting)
-            if rect is None or not screen.is_showing(self.hwnd, rect):
+            if rect is None or not self._showing(rect):
                 return Reading(hidden=True)
             latest = self._read_pixels(setting, rect)
             if latest.value != before.value and latest.value is not None:
@@ -313,8 +343,9 @@ class SwarmPage:
                 return self._read_pixels(setting, rect)
         return latest
 
-    def choose_option(self, setting: Setting, step: int) -> tuple[Reading, Reading, list[str]]:
-        """Pick the next (+1) or previous (-1) option of a combo box.
+    def choose_option(self, setting: Setting, step: int = 0,
+                      name: Optional[str] = None) -> tuple[Reading, Reading, list[str]]:
+        """Pick the next (+1) or previous (-1) option of a combo box, or the one called ``name``.
 
         Swarm II's combo boxes open a standard Qt list, and UI Automation can
         open it and name its items.  But neither Invoke nor Select on an item
@@ -342,7 +373,10 @@ class SwarmPage:
             # combo box shows without Swarm II acting on it (seen 2026-10-14).
             time.sleep(POPUP_SETTLE)
             current = names.index(before.value) if before.value in names else 0
-            wanted = current + step
+            if name is not None:
+                wanted = names.index(name) if name in names else -1
+            else:
+                wanted = current + step
             if not 0 <= wanted < len(items):
                 return before, before, names
             target = uia.current_rect(items[wanted])
@@ -396,6 +430,39 @@ class SwarmPage:
             return False
         screen.click(x, y)
         return True
+
+    # -- language -----------------------------------------------------------
+
+    def _click_element(self, element: Optional[model.Element]) -> bool:
+        """Click an unlisted control (a sidebar tool, Back) if Swarm II is what shows there."""
+        rect = uia.current_rect(self.live(element)) if element is not None else None
+        if rect is None or not self._showing(rect):
+            return False
+        screen.click(int(rect.center_x), int(rect.center_y))
+        return True
+
+    def open_app_settings(self) -> bool:
+        """Click the gear in the sidebar.  Swarm II takes about a second to open its Settings."""
+        tools = model.sidebar_tools(self._snap)
+        return self._click_element(tools.get("Settings"))
+
+    @property
+    def language_setting(self) -> Optional[Setting]:
+        return next((s for s in self.settings if s.element.object_name == model.LANGUAGE_COMBO), None)
+
+    def choose_english(self) -> bool:
+        """On Swarm II's Settings screen, pick English; True once the combo box says so."""
+        setting = self.language_setting
+        if setting is None:
+            return False
+        if uia.current_value(self.live(setting.element)) == "English":
+            return True
+        _before, after, _names = self.choose_option(setting, name="English")
+        return after.value == "English"
+
+    def close_app_settings(self) -> bool:
+        """The Back button, which returns from Settings to the headset's page."""
+        return self._click_element(self._snap.find("btn_back"))
 
     def focus(self, setting: Setting) -> None:
         """Give keyboard focus to a real Swarm II control (the combo boxes can take it)."""

@@ -25,7 +25,7 @@ FIXTURES = ROOT / "tests" / "fixtures"
 def source(name):
     image = Image.open(FIXTURES / name).convert("RGB")
     width, height = image.size
-    data = list(image.getdata())
+    data = list(image.get_flattened_data())
     return pixels.GridSource([data[y * width:(y + 1) * width] for y in range(height)])
 
 
@@ -68,8 +68,9 @@ class RecordedPixelTests(unittest.TestCase):
             self.assertEqual(setting.snap(value), maximum, name)
 
     def test_noise_gate_low(self):
+        # Expected 16 until 0.6.0, which was only what the old formula made of it.
         value, _ = pixels.read_slider(source("slider_noise_gate.png"), slider())
-        self.assertEqual(slider().snap(value), 16)
+        self.assertEqual(slider().snap(value), 15)
 
     def test_microphone_switches(self):
         self.assertIs(pixels.read_switch(source("switch_mute_off.png")), False)
@@ -80,6 +81,32 @@ class RecordedPixelTests(unittest.TestCase):
         value, enabled = pixels.read_slider(source("eq_band_0db.png"), band)
         self.assertTrue(enabled)
         self.assertEqual(band.snap(value), 0)
+
+
+class LoggedValueTests(unittest.TestCase):
+    """Thumb positions paired with the value Swarm II wrote in its own device
+    log for each, on 2026-12-22.  This is the only second source for sliders."""
+
+    LED_BRIGHTNESS = (364, [(20.0, 0), (39.5, 6), (62.0, 13), (128.0, 33), (293.0, 83), (348.5, 100)])
+    NOISE_GATE_LEVEL = (651, [(19.5, 0), (43.5, 4), (63.0, 7), (228.0, 34), (523.5, 82), (634.5, 100)])
+
+    def test_readings_match_swarm_iis_log(self):
+        setting = slider()
+        for length, points in (self.LED_BRIGHTNESS, self.NOISE_GATE_LEVEL):
+            for center, logged in points:
+                value = pixels.value_from_position(center, length, 0, 100, False,
+                                                   pixels.insets_for(setting, 37))
+                self.assertEqual(setting.snap(value), logged, (length, center))
+
+    # 1 kHz, 537 pixels long: positions from the top, values in tenths of a dB.
+    EQUALIZER_BAND = [(19.5, 90), (61.5, 75), (103.5, 60), (186.0, 30), (231.0, 14), (273.0, -1),
+                      (300.0, -11), (351.0, -29), (400.5, -47), (481.5, -76), (520.5, -90)]
+
+    def test_equalizer_readings_match_swarm_iis_log(self):
+        band = slider(-9, 9, vertical=True, unit="dB")
+        for center, logged in self.EQUALIZER_BAND:
+            value = pixels.value_from_position(center, 537, -9, 9, True, pixels.insets_for(band, 37))
+            self.assertEqual(round(band.snap(value) * 10), logged, center)
 
 
 class SyntheticPixelTests(unittest.TestCase):

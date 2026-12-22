@@ -107,6 +107,49 @@ class AppSettingsScreenTests(unittest.TestCase):
         self.assertEqual((language.kind, language.element.value), (model.COMBO, "English"))
 
 
+class ChineseScreenTests(unittest.TestCase):
+    """Swarm II sometimes comes up in Traditional Chinese by itself.  Recorded
+    from the live app on 2026-12-22, when a user could not tell the sliders apart."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.snap = load("settings_chinese.json")
+        cls.settings = model.build_settings(cls.snap)
+        cls.english = model.build_settings(load("settings_top.json"))
+
+    def test_the_recording_really_is_chinese(self):
+        self.assertTrue(any(model.is_unspeakable(label.name) for label in self.snap.labels))
+        self.assertFalse(any(model.is_unspeakable(label.name) for label in load("settings_top.json").labels))
+
+    def test_every_setting_has_the_same_name_and_section_as_in_english(self):
+        self.assertEqual([(s.section, s.kind, s.label) for s in self.settings],
+                         [(s.section, s.kind, s.label) for s in self.english])
+
+    def test_tab_stops_are_named_too(self):
+        names = [model.name_for_focusable(self.snap, e) for e in self.snap.elements]
+        spoken = [n for n in names if n]
+        self.assertIn("Reset Audio", spoken)
+        self.assertIn("Chat boost mode", spoken)
+        self.assertFalse([n for n in spoken if model.is_unspeakable(n)])
+
+    def test_values_that_cannot_be_spoken_are_admitted(self):
+        mode = next(s for s in self.settings if s.label == "Chat boost mode")
+        self.assertTrue(model.is_unspeakable(mode.element.value))
+        self.assertEqual(model.value_text(mode.element.value), "shown in another language")
+        self.assertEqual(model.value_text("Bold"), "Bold")
+
+    def test_someone_whose_speech_reads_chinese_keeps_swarm_iis_words(self):
+        model.speech_reads_cjk = True
+        try:
+            labels = [s.label for s in model.build_settings(self.snap)]
+        finally:
+            model.speech_reads_cjk = False
+        self.assertNotIn("Sensitivity", labels)
+
+    def test_the_sidebar_tools_are_found(self):
+        self.assertEqual(list(model.sidebar_tools(self.snap)), list(model.SIDEBAR_TOOLS))
+
+
 class HomeScreenTests(unittest.TestCase):
     """Swarm II can open on its home screen, which has nothing Tab can reach."""
 

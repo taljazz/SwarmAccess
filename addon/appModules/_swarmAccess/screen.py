@@ -10,7 +10,7 @@ from __future__ import annotations
 import ctypes
 import time
 from ctypes import wintypes
-from typing import Optional
+from typing import Optional, Sequence
 
 from .model import Rect
 from .pixels import PixelSource
@@ -25,6 +25,7 @@ DIB_RGB_COLORS = 0
 BI_RGB = 0
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+LEAVE_STEP = 0.06  # seconds on each point of the path off a slider
 
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
@@ -123,6 +124,40 @@ def is_showing(top_level: int, rect: Rect, inset: int = 2) -> bool:
     return all(window_at(x, y) == top_level for x, y in points)
 
 
+def bubble_over(top_level: int, rect: Rect) -> bool:
+    """True when one of Swarm II's own value bubbles overlaps ``rect``.
+
+    While a slider is dragged, Swarm II shows its value in a small window of
+    its own (Qt class "...QWindowToolSaveBits") beside the thumb.  One lying
+    over a control would be read in place of it.
+    """
+    owner = process_of(top_level)
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if hwnd != top_level and user32.IsWindowVisible(hwnd) and process_of(hwnd) == owner:
+            name = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(wintypes.HWND(hwnd), name, 256)
+            if "QWindowTool" in name.value:
+                box = wintypes.RECT()
+                user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(box))
+                bubble = Rect(box.left, box.top, box.right - box.left, box.bottom - box.top)
+                if bubble.overlaps_vertically(rect) and bubble.overlaps_horizontally(rect):
+                    found.append(hwnd)
+        return not found
+
+    user32.EnumWindows(visit, 0)
+    return bool(found)
+
+
+def wait_for_bubble(top_level: int, rect: Rect, timeout: float = 1.2) -> None:
+    """Give a value bubble lying over ``rect`` time to go away (they last under a second)."""
+    deadline = time.monotonic() + timeout
+    while bubble_over(top_level, rect) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
 def process_of(hwnd: int) -> int:
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
@@ -149,8 +184,17 @@ def click(x: int, y: int, settle: float = 0.03) -> None:
     drag(x, y, x, y, settle)
 
 
-def drag(from_x: int, from_y: int, to_x: int, to_y: int, settle: float = 0.03) -> None:
+def drag(from_x: int, from_y: int, to_x: int, to_y: int, settle: float = 0.03,
+         leave: Sequence[tuple[int, int]] = ()) -> None:
     """Press at one point, move to another and release, then restore the pointer.
+
+    ``leave`` is a path of (x, y) offsets from the release point to walk
+    before that.  Swarm II takes its value bubble down only when it sees the
+    pointer move along the slider, off the thumb, and then leave; when the
+    pointer simply jumped back to where it had been, the bubble stayed on
+    screen over whatever was beneath, and the next control there could not be
+    read.  Tried on 2026-12-22: stepping straight off the thumb never cleared
+    it, nor did this path at 30 ms a step; at 50 ms it always did.
 
     A drag from the thumb works on any slider, whereas a click on the track
     might only page the thumb towards the click.
@@ -170,5 +214,8 @@ def drag(from_x: int, from_y: int, to_x: int, to_y: int, settle: float = 0.03) -
                 time.sleep(settle)
         user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         time.sleep(settle)
+        for dx, dy in leave:
+            user32.SetCursorPos(int(to_x + dx), int(to_y + dy))
+            time.sleep(LEAVE_STEP)
     finally:
         user32.SetCursorPos(*original)
